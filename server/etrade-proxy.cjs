@@ -83,6 +83,9 @@ const oco = new OcoWatcher({
 
 /** The pending OAuth handshake lives in memory only — it is valid for minutes, not days. */
 let pendingAuth = null;
+// E*TRADE keeps a single pending authorisation per consumer key, and the
+// request token in it is good for about five minutes.
+const REQUEST_TOKEN_TTL_MS = 5 * 60_000;
 
 // ----------------------------------------------------------------------- caller auth
 
@@ -182,6 +185,36 @@ app.post(
   '/api/auth/start',
   verifyCaller,
   wrap(async (_req, res) => {
+    const who = _req.userEmail || 'unknown';
+    const force = _req.body && _req.body.force === true;
+
+    // CHECK BEFORE MINTING. Asking E*TRADE for a request token is itself what
+    // kills the one before it, so a guard placed after the mint is a guard
+    // placed after the damage.
+    //
+    // Three NOVA sign-ins share this one E*TRADE app. The log of a bad morning
+    // reads: start, REPLACING 105s, start, REPLACING 358s, start, REPLACING
+    // 399s -- one person pressing the button again because nothing happened,
+    // every press destroying the page the last press had opened, and a fourth
+    // start arriving from a different address entirely. Not one of those runs
+    // reached a verifier. The three that DID work completed in 22, 30 and 29
+    // seconds, so the five-minute token life was never the constraint here.
+    // The contention was.
+    if (pendingAuth && !force) {
+      const ageMs = Date.now() - pendingAuth.startedAt;
+      if (ageMs < REQUEST_TOKEN_TTL_MS && pendingAuth.who && pendingAuth.who !== who) {
+        const waitS = Math.ceil((REQUEST_TOKEN_TTL_MS - ageMs) / 1000);
+        return res.status(409).json({
+          error:
+            pendingAuth.who +
+            ' started an E*TRADE authorisation ' + Math.round(ageMs / 1000) + 's ago and is most ' +
+            'likely on the E*TRADE page right now. E*TRADE allows one at a time, so starting ' +
+            'another takes their link away and leaves you both at "your authentication could ' +
+            'not be completed". Give them about ' + waitS + 's to finish, then try again.',
+        });
+      }
+    }
+
     const started = await client.startAuth();
     // The authorisation handshake was the one path with no trace at all: only
     // failures were logged, so a trader staring at E*TRADE's "authentication
@@ -202,6 +235,7 @@ app.post(
       requestToken: started.requestToken,
       requestTokenSecret: started.requestTokenSecret,
       startedAt: Date.now(),
+      who,
     };
     console.log(`[auth] start -> request token …${tail} minted for ${_req.userEmail || 'unknown'}`);
     res.json({ authorizeUrl: started.authorizeUrl });
