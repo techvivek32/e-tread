@@ -6,7 +6,7 @@
   "main": "etrade-proxy.cjs",
   "scripts": {
     "start": "node etrade-proxy.cjs",
-    "test": "node test/oauth1.test.cjs && node test/oco.test.cjs",
+    "test": "node test/oauth1.test.cjs && node test/oco.test.cjs && node test/connect-flow.test.cjs",
     "check": "node --check etrade-proxy.cjs && node --check lib/oauth1.cjs && node --check lib/token-store.cjs && node --check lib/throttle.cjs && node --check lib/etrade-client.cjs && node --check lib/oco-watcher.cjs"
   },
   "dependencies": {

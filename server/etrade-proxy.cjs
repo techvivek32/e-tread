@@ -278,18 +278,57 @@ app.post(
     tokens.set({ token, tokenSecret });
     console.log('[auth] complete -> ACCESS TOKEN GRANTED');
 
-    // Adopt the account immediately so nothing downstream has to guess (multi-account model).
-    const accounts = await client.listAccounts();
-    const pinned = process.env.ETRADE_ACCOUNT_ID_KEY;
-    const chosen = pinned
-      ? accounts.find((a) => a.accountIdKey === pinned) || accounts[0]
-      : accounts.find((a) => a.accountStatus === 'ACTIVE') || accounts[0];
-    if (chosen) tokens.setAccountIdKey(chosen.accountIdKey);
+    // Adopt the account now so nothing downstream has to guess (multi-account model).
+    // The token is granted and stored at this point, so a failure listing accounts
+    // must not report the connection as failed: on 2026-12-08 01:27 ET one gateway
+    // 404 here showed "E*TRADE 404" for a session that served 200s seconds later,
+    // and the second click got "no pending authorization". Adopt in the background.
+    let accounts = [];
+    let chosen = null;
+    try {
+      ({ accounts, chosen } = await adoptAccount());
+    } catch (e) {
+      console.warn(
+        `[auth] connected, but listing accounts failed (${e.status || 'network'}): ` +
+          `${String(e.message).slice(0, 100)} — retrying in the background`
+      );
+      adoptAccountLater();
+    }
 
-    console.log(`[proxy] connected to E*TRADE (${ETRADE_ENV}) as account ${chosen?.accountId || 'unknown'}`);
+    console.log(`[proxy] connected to E*TRADE (${ETRADE_ENV}) as account ${chosen?.accountId || 'pending'}`);
     res.json({ ok: true, accounts, accountIdKey: chosen?.accountIdKey || null });
   })
 );
+
+/** List accounts and pin the one this proxy trades (env pin, else the first ACTIVE). */
+async function adoptAccount() {
+  const accounts = await client.listAccounts();
+  const pinned = process.env.ETRADE_ACCOUNT_ID_KEY;
+  const chosen = pinned
+    ? accounts.find((a) => a.accountIdKey === pinned) || accounts[0]
+    : accounts.find((a) => a.accountStatus === 'ACTIVE') || accounts[0];
+  if (chosen) tokens.setAccountIdKey(chosen.accountIdKey);
+  return { accounts, chosen: chosen || null };
+}
+
+/** Retry adoptAccount() every ADOPT_RETRY_MS (15s, up to 10 times) while connected with no account pinned. */
+const ADOPT_RETRY_MS = Number(process.env.ADOPT_RETRY_MS || 15000);
+let adoptTimer = null;
+function adoptAccountLater(attempt = 1) {
+  clearTimeout(adoptTimer);
+  adoptTimer = setTimeout(async () => {
+    const s = tokens.status();
+    if ((s.state !== 'CONNECTED' && s.state !== 'INACTIVE') || s.accountIdKey) return;
+    try {
+      const { chosen } = await adoptAccount();
+      console.log(`[auth] account adopted on background try ${attempt}: ${chosen?.accountId || 'none listed'}`);
+    } catch (e) {
+      if (attempt < 10) adoptAccountLater(attempt + 1);
+      else console.error(`[auth] could not list accounts after ${attempt} background tries: ${String(e.message).slice(0, 100)}`);
+    }
+  }, ADOPT_RETRY_MS);
+  adoptTimer.unref?.();
+}
 
 app.post(
   '/api/auth/renew',
@@ -535,6 +574,9 @@ app.listen(PORT, '127.0.0.1', () => {
   console.log(`  session: ${tokens.status().state}`);
   console.log(`  origins: ${ALLOWED_ORIGINS.join(', ') || '(any)'}`);
   console.log(`  allowed: ${ALLOWED_EMAILS.join(', ')}`);
+  // A session restored from disk without an account (its grant-time listing failed) adopts one now.
+  const s = tokens.status();
+  if ((s.state === 'CONNECTED' || s.state === 'INACTIVE') && !s.accountIdKey) adoptAccountLater();
 });
 
 process.on('SIGTERM', () => {

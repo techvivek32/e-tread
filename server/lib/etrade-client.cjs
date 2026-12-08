@@ -210,10 +210,17 @@ class EtradeClient {
       try {
         return await run();
       } catch (e) {
+        // E*TRADE's gateway answers a few good GETs with its bare Tomcat page,
+        // "HTTP Status 404 – Not Found": on 2026-12-07 1-3 a minute among ~30 OK
+        // calls on the same account and endpoints, and once on the accounts list
+        // right after a grant. That page is transient; a JSON or XML 404 is a real
+        // answer and is not retried.
+        const gateway404 = e.status === 404 && /HTTP Status 404/i.test(String(e.body || e.message || ''));
         const retryable =
           e.status === 429 ||
           e.status === 503 ||
           e.status === 504 ||
+          gateway404 ||
           e.status === undefined || // no HTTP reply at all: socket or DNS gave out
           /nonce_used/i.test(e.message || '');
         if (!safe || i >= ATTEMPTS || !retryable) throw e;
