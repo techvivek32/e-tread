@@ -67,6 +67,12 @@ const logs = [];
 console.log = (...a) => logs.push(a.join(' '));
 console.warn = (...a) => logs.push(a.join(' '));
 console.error = (...a) => logs.push(a.join(' '));
+// Today's live state: a session granted earlier and restored from disk, with no account pinned
+// because its grant-time listing failed. The proxy must adopt one on boot so every device can load
+// positions (the mobile app has no account key of its own; it takes it from /api/status).
+const { TokenStore } = require('../lib/token-store.cjs');
+new TokenStore(path.join(STATE, 'etrade-token.enc.json'), process.env.ETRADE_TOKEN_KEY).set({ token: 'AT0', tokenSecret: 'ATS0' });
+accountsScript = ['tomcat404'];
 require('../etrade-proxy.cjs');
 
 const call = async (method, p, body) => {
@@ -101,6 +107,16 @@ async function connect(script) {
 
 (async () => {
   await sleep(300); // listen
+
+  await test('a restored session with no account adopts one after boot (what the mobile app needs)', async () => {
+    let st = await call('GET', '/api/status');
+    assert.strictEqual(st.json.state, 'CONNECTED');
+    assert.strictEqual(st.json.accountIdKey, null, 'starts without an account');
+    await sleep(900);
+    st = await call('GET', '/api/status');
+    assert.strictEqual(st.json.accountIdKey, 'KEY1', '/api/status now hands every device the account');
+    assert.strictEqual(accountsCalls, 2, 'one gateway 404, retried, then the list');
+  });
 
   await test('one gateway 404 on the accounts list right after the grant: connect succeeds, account adopted', async () => {
     const c = await connect(['tomcat404']);
